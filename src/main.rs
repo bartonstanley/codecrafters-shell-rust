@@ -1,11 +1,28 @@
 use anyhow::{Context, Result};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
+use std::process;
+use crate::EvalResult::Failure;
+
+#[derive(Debug)]
+#[derive(PartialEq)]
+enum EvalResult {
+    Failure(String),
+    Exit(i32),
+    NoOp
+}
 
 fn main() -> Result<()> {
+    let mut stdin = io::stdin();
+    let mut stdout = io::stdout();
+    let mut stderr = io::stderr();
+    
     loop {
-        let user_input = read_user_input_from_stdin()?;
+        let user_input = read_user_input(&mut stdin, &mut stdout)?;
         let evaluation_result = evaluate_user_input(user_input);
-        present_evaluation_result_to_stderr(evaluation_result)?;
+        if let EvalResult::Exit(code) = evaluation_result {
+            process::exit(code);
+        }
+        present_evaluation_result(evaluation_result, &mut stdout, &mut stderr);
     }
 }
 
@@ -18,16 +35,12 @@ fn read_user_input<R: Read, W: Write>(
     output.flush()
         .with_context(|| "Error flushing stdout".to_string())?;
 
+    let mut reader = io::BufReader::new(input);
     let mut buffer = String::new();
-    input.read_to_string(&mut buffer)
+    reader.read_line(&mut buffer)
         .with_context(|| "Failed to read from stdin".to_string())?;
 
     Ok(buffer)
-}
-
-// Keep the original function as a wrapper
-fn read_user_input_from_stdin() -> Result<String> {
-    read_user_input(&mut io::stdin(), &mut io::stdout())
 }
 
 #[cfg(test)]
@@ -47,13 +60,18 @@ mod read_tests {
     }
 }
 
-fn evaluate_user_input(user_input: String) -> Option<String> {
+fn evaluate_user_input(user_input: String) -> EvalResult {
     let opt = user_input.trim().split_whitespace().next();
+        
     if let Some(command) = opt {
-        return Some(format!("{}: command not found", command.to_string()));
+        if command == "exit" {
+            EvalResult::Exit(0)
+        } else {
+            Failure(format!("{}: command not found", command))
+        }
+    } else {
+        EvalResult::NoOp
     }
-
-    None
 }
 
 #[cfg(test)]
@@ -63,68 +81,66 @@ mod eval_tests {
     #[test]
     fn test_evaluate_empty_input() {
         let result = evaluate_user_input(String::from(""));
-        assert_eq!(result, None);
+        assert_eq!(result, EvalResult::NoOp);
     }
 
     #[test]
     fn test_evaluate_whitespace_input() {
         let result = evaluate_user_input(String::from("   "));
-        assert_eq!(result, None);
+        assert_eq!(result, EvalResult::NoOp);
     }
 
     #[test]
     fn test_evaluate_command_input() {
         let result = evaluate_user_input(String::from("xyz"));
-        assert_eq!(result, Some("xyz: command not found".to_string()));
+        assert_eq!(result, Failure("xyz: command not found".to_string()));
     }
 
     #[test]
     fn test_evaluate_command_with_args() {
         let result = evaluate_user_input(String::from("xyz -la"));
-        assert_eq!(result, Some("xyz: command not found".to_string()));
+        assert_eq!(result, Failure("xyz: command not found".to_string()));
     }
 
     #[test]
     fn test_evaluate_command_with_args_and_extra_whitespace() {
         let result = evaluate_user_input(String::from("   xyz    -la"));
-        assert_eq!(result, Some("xyz: command not found".to_string()));
+        assert_eq!(result, Failure("xyz: command not found".to_string()));
     }
 }
 
-fn present_evaluation_result_to_stderr(evaluation_result: Option<String>) -> Result<()> {
-    present_evaluation_result(evaluation_result, &mut io::stderr())
-}
 
-fn present_evaluation_result<W: Write>(
-    evaluation_result: Option<String>,
-    output: &mut W
-) -> Result<()> {
-    if let Some(result) = evaluation_result {
-        writeln!(output, "{}", result)?;
+fn present_evaluation_result<O: Write, E: Write>(evaluation_result: EvalResult, _: &mut O, stderr: &mut E) {
+    match evaluation_result {
+        Failure(result) => {
+            writeln!(stderr, "{}", result).unwrap();
+        },
+        _ => {}
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod present_tests {
     use super::*;
     #[test]
-    fn test_present_some_result() {
+    fn test_present_failure_result() {
         let mut output = Vec::new();
+        let mut error = Vec::new();
         present_evaluation_result(
-            Some("test result".to_string()),
-            &mut output
-        ).unwrap();
+            Failure("test result".to_string()), &mut output, &mut error);
 
-        assert_eq!(output, b"test result\n".to_vec());
+        assert_eq!(output, b"".to_vec());
+        assert_eq!(error, b"test result\n".to_vec());
     }
 
     #[test]
     fn test_present_none_result() {
         let mut output = Vec::new();
-        present_evaluation_result(None, &mut output).unwrap();
+        let mut error = Vec::new();
+        present_evaluation_result(EvalResult::NoOp, &mut output, &mut error);
 
         assert_eq!(output, b"".to_vec());
+        assert_eq!(error, b"".to_vec());
     }
 }
     
