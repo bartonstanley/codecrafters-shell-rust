@@ -29,7 +29,7 @@ fn main() -> Result<()> {
 }
 
 fn read_user_input<R: Read, W: Write>(input: &mut R, output: &mut W) -> Result<String> {
-    write!(output, ">>> ")?;
+    write!(output, "$ ")?;
     output
         .flush()
         .with_context(|| "Error flushing stdout".to_string())?;
@@ -56,7 +56,7 @@ mod read_tests {
         let result = read_user_input(&mut input, &mut output).unwrap();
 
         assert_eq!(result, "test command\n".to_string());
-        assert_eq!(output, b">>> ".to_vec());
+        assert_eq!(output, b"$ ".to_vec());
     }
 }
 
