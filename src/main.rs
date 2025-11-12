@@ -1,8 +1,11 @@
+mod intrinsics;
+
+use crate::intrinsics::Intrinsics;
 use anyhow::{Context, Result};
 use std::io::{self, BufRead, Read, Write};
 use std::process;
 
-type ParsedUserInput = Option<(String, String)>;
+type ParsedUserInput = (String, Vec<String>);
 
 fn main() -> Result<()> {
     let mut stdin = io::stdin();
@@ -11,17 +14,22 @@ fn main() -> Result<()> {
 
     loop {
         let user_input = read_user_input(&mut stdin, &mut stdout)?;
-        let parsed_user_input = parse_user_input(user_input);
-        let evaluation_result = evaluate_user_input(parsed_user_input, &mut stdout, &mut stderr);
-        if let Some(code) = evaluation_result {
+        let evaluated_user_input = match parse_user_input(user_input) {
+            Some(parsed_user_input) => evaluate_user_input(
+                parsed_user_input,
+                &mut stdout,
+                &mut stderr,
+            ),
+            None => continue,
+        };
+        if let Some(code) = evaluated_user_input? {
             process::exit(code);
         }
-        // present_evaluation_result(evaluation_result, &mut stdout, &mut stderr);
     }
 }
 
 fn read_user_input<R: Read, W: Write>(input: &mut R, output: &mut W) -> Result<String> {
-    write!(output, "$ ")?;
+    write!(output, ">>> ")?;
     output
         .flush()
         .with_context(|| "Error flushing stdout".to_string())?;
@@ -48,11 +56,11 @@ mod read_tests {
         let result = read_user_input(&mut input, &mut output).unwrap();
 
         assert_eq!(result, "test command\n".to_string());
-        assert_eq!(output, b"$ ".to_vec());
+        assert_eq!(output, b">>> ".to_vec());
     }
 }
 
-fn parse_user_input(user_input: String) -> ParsedUserInput {
+fn parse_user_input(user_input: String) -> Option<ParsedUserInput> {
     if user_input.is_empty() {
         return None;
     }
@@ -60,7 +68,11 @@ fn parse_user_input(user_input: String) -> ParsedUserInput {
     let mut split_whitespace = user_input.trim().split_whitespace();
     let command_opt = split_whitespace.next();
     if let Some(command) = command_opt {
-        let arguments = split_whitespace.collect::<Vec<&str>>().join(" ");
+        let arguments = split_whitespace
+            .collect::<Vec<&str>>()
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<String>>();
         Some((String::from(command), arguments))
     } else {
         None
@@ -86,37 +98,55 @@ mod parse_tests {
     #[test]
     fn test_parse_command_only() {
         let result = parse_user_input(String::from("command"));
-        assert_eq!(result, Some((String::from("command"), String::from(""))));
+        assert_eq!(result, Some((String::from("command"), Vec::new())));
     }
 
     #[test]
     fn test_parse_command_with_parameter() {
         let result = parse_user_input(String::from("command parameter"));
-        assert_eq!(result, Some((String::from("command"), String::from("parameter"))));
+        assert_eq!(
+            result,
+            Some((String::from("command"), vec![String::from("parameter")]))
+        );
     }
 
     #[test]
     fn test_parse_command_with_multiple_parameters_and_extra_whitespace() {
-        let result = parse_user_input(String::from("command      parameter1    parameter2       parameter3   "));
-        assert_eq!(result, Some((String::from("command"), String::from("parameter1 parameter2 parameter3"))));
+        let result = parse_user_input(String::from(
+            "command      parameter1    parameter2       parameter3   ",
+        ));
+        assert_eq!(
+            result,
+            Some((
+                String::from("command"),
+                vec![
+                    String::from("parameter1"),
+                    String::from("parameter2"),
+                    String::from("parameter3")
+                ]
+            ))
+        );
     }
 
     #[test]
     fn test_parse_command_with_newline() {
         let result = parse_user_input(String::from("command\n"));
-        assert_eq!(result, Some((String::from("command"), String::from(""))));
+        assert_eq!(result, Some((String::from("command"), Vec::new())));
     }
 
     #[test]
     fn test_parse_command_with_tabs() {
         let result = parse_user_input(String::from("command\tparameter"));
-        assert_eq!(result, Some((String::from("command"), String::from("parameter"))));
+        assert_eq!(
+            result,
+            Some((String::from("command"), vec![String::from("parameter")]))
+        );
     }
 
     #[test]
     fn test_parse_command_with_leading_and_trailing_whitespace() {
         let result = parse_user_input(String::from("   command   "));
-        assert_eq!(result, Some((String::from("command"), String::from(""))));
+        assert_eq!(result, Some((String::from("command"), Vec::new())));
     }
 }
 
@@ -124,21 +154,15 @@ fn evaluate_user_input<O: Write, E: Write>(
     parsed_user_input: ParsedUserInput,
     stdout: &mut O,
     stderr: &mut E,
-) -> Option<i32> {
-    if let Some((command, arguments)) = parsed_user_input {
-        match &command[..] {
-            "exit" => Some(0),
-            "echo" => {
-                writeln!(stdout, "{}", arguments).unwrap();
-                None
-            }
-            _ => {
-                writeln!(stderr, "{}: command not found", command).unwrap();
-                None
-            }
+) -> anyhow::Result<Option<i32>> {
+    let intrinsic = Intrinsics::get(parsed_user_input.0.as_str());
+    match intrinsic {
+        Some(intrinsic_fn) => intrinsic_fn(parsed_user_input.1, stdout, stderr),
+        None => {
+            // Not a valid intrinsic
+            writeln!(stderr, "{}: command not found", parsed_user_input.0)?;
+            Ok(None)
         }
-    } else {
-        None
     }
 }
 
@@ -149,21 +173,25 @@ mod eval_tests {
     #[test]
     fn test_evaluate_empty_input() {
         let result = evaluate_user_input(
-            Some((String::from(""), String::from(""))),
+            (String::from(""), Vec::new()),
             &mut io::stdout(),
             &mut io::stdout(),
         );
-        assert_eq!(result, None);
+
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), None);
     }
 
     #[test]
     fn test_evaluate_whitespace_input() {
         let result = evaluate_user_input(
-            Some((String::from("    "), String::from(""))),
+            (String::from("    "), Vec::new()),
             &mut io::stdout(),
             &mut io::stdout(),
         );
-        assert_eq!(result, None);
+
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), None);
     }
 
     #[test]
@@ -171,13 +199,11 @@ mod eval_tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
-        let result = evaluate_user_input(
-            Some((String::from("xyz"), String::from(""))),
-            &mut stdout,
-            &mut stderr,
-        );
+        let result =
+            evaluate_user_input((String::from("xyz"), Vec::new()), &mut stdout, &mut stderr);
 
-        assert_eq!(result, None);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), None);
         assert_eq!(stderr, b"xyz: command not found\n".to_vec());
     }
 
@@ -187,12 +213,13 @@ mod eval_tests {
         let mut stderr = Vec::new();
 
         let result = evaluate_user_input(
-            Some((String::from("xyz"), String::from("-la"))),
+            (String::from("xyz"), vec![String::from("-la")]),
             &mut stdout,
             &mut stderr,
         );
 
-        assert_eq!(result, None);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), None);
         assert_eq!(stderr, b"xyz: command not found\n".to_vec());
     }
 
@@ -202,12 +229,13 @@ mod eval_tests {
         let mut stderr = Vec::new();
 
         let result = evaluate_user_input(
-            Some((String::from("xyz"), String::from("-la"))),
+            (String::from("xyz"), vec![String::from("-la")]),
             &mut stdout,
             &mut stderr,
         );
 
-        assert_eq!(result, None);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), None);
         assert_eq!(stderr, b"xyz: command not found\n".to_vec());
     }
 
@@ -216,28 +244,26 @@ mod eval_tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
-        let result = evaluate_user_input(
-            Some((String::from("exit"), String::from(""))),
-            &mut stdout,
-            &mut stderr,
-        );
+        let result =
+            evaluate_user_input((String::from("exit"), Vec::new()), &mut stdout, &mut stderr);
 
-        assert_eq!(result, Some(0));
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), Some(0));
     }
 
-    // New tests for echo command
     #[test]
     fn test_echo_with_single_argument() {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
         let result = evaluate_user_input(
-            Some((String::from("echo"), String::from("hello"))),
+            (String::from("echo"), vec![String::from("hello")]),
             &mut stdout,
             &mut stderr,
         );
 
-        assert_eq!(result, None);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), None);
         assert_eq!(stdout, b"hello\n".to_vec());
         assert_eq!(stderr, b"".to_vec());
     }
@@ -248,12 +274,16 @@ mod eval_tests {
         let mut stderr = Vec::new();
 
         let result = evaluate_user_input(
-            Some((String::from("echo"), String::from("hello world"))),
+            (
+                String::from("echo"),
+                vec![String::from("hello"), String::from("world")],
+            ),
             &mut stdout,
             &mut stderr,
         );
 
-        assert_eq!(result, None);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), None);
         assert_eq!(stdout, b"hello world\n".to_vec());
         assert_eq!(stderr, b"".to_vec());
     }
